@@ -1,954 +1,979 @@
-// =========================================================
-// COE TRACK — Attendance Tracker (with Officer PIN login)
-// =========================================================
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>COE Attendance Scanner</title>
+<script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  :root {
+    --bg: #ffffff;
+    --card: #fbf3f4;
+    --maroon: #7a1a2b;
+    --maroon-dark: #4d0f1a;
+    --maroon-light: #9c2740;
+    --maroon-pale: #f3dde1;
+    --success: #2f9e52;
+    --success-bg: #eaf7ee;
+    --danger: #c0392b;
+    --danger-bg: #fbeae8;
+    --text: #2a1216;
+    --text-dim: #7a5b60;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column; align-items: center; padding: 20px 16px 40px;
+  }
+  .logo {
+    width: 76px; height: 76px; border-radius: 50%; margin-bottom: 10px;
+    border: 2px solid var(--maroon); box-shadow: 0 0 0 3px var(--maroon-pale);
+    background: var(--maroon); color: #fff; font-weight: 800; font-size: 1.3rem;
+    display: flex; align-items: center; justify-content: center; letter-spacing: 0.04em;
+    object-fit: cover;
+  }
+  h1 { font-size: 1.2rem; font-weight: 700; margin: 0 0 2px; color: var(--maroon); text-align: center; }
+  .subtitle { color: var(--text-dim); font-size: 0.82rem; margin-bottom: 18px; text-align: center; }
 
-// Leave blank if this script is created from Extensions > Apps Script
-// inside the sheet itself. Otherwise paste the spreadsheet ID here.
-var SPREADSHEET_ID = "";
+  #reader-wrapper {
+    width: 100%; max-width: 380px; border-radius: 16px; overflow: hidden;
+    border: 2px solid var(--maroon); background: #000; position: relative;
+  }
+  #reader { width: 100%; }
+  #reader-overlay {
+    position: absolute; inset: 0; background: rgba(122, 26, 43, 0.8);
+    display: flex; align-items: center; justify-content: center; text-align: center;
+    padding: 20px; font-size: 0.9rem; color: #fff;
+  }
+  #reader-overlay.hidden { display: none; }
 
-var SECRET_KEY = "COE_ATTENDANCE";                    // device key — must match the scanner's DEVICE_KEY
-var STUDENT_SHEETS = ["BSPE", "BSME", "BSCE", "BSEE"];
-var EVENT_PREFIX = "EVENT: ";
-var ROSTER_FIRST_ROW = 2;                             // roster: header in row 1
-var EVENT_FIRST_ROW = 3;                              // event sheet: headers in rows 1-2
-var NUM_COLS = 10;
+  .event-row { width: 100%; max-width: 380px; margin-top: 18px; display: flex; gap: 8px; }
+  #event-select {
+    flex: 1; min-width: 0; padding: 12px 14px; border-radius: 12px;
+    border: 1px solid var(--maroon-light); background: #fff; color: var(--text);
+    font-size: 0.95rem; font-weight: 600;
+  }
+  #event-select.chosen { border: 2px solid var(--maroon); background: var(--maroon-pale); }
+  #refresh-events {
+    padding: 0 14px; border-radius: 12px; border: 1px solid var(--maroon);
+    background: #fff; color: var(--maroon); font-size: 1.1rem; cursor: pointer;
+  }
+  #refresh-events:active { background: var(--maroon-pale); }
+  .event-hint { width: 100%; max-width: 380px; margin-top: 6px; font-size: 0.75rem; color: var(--text-dim); }
 
-// Event sheet columns (1-based)
-var COL = { NAME: 1, ID: 2, EMAIL: 3, PROGRAM: 4, DATE: 5,
-            AM_IN: 6, AM_OUT: 7, PM_IN: 8, PM_OUT: 9, SCANNED_BY: 10 };
+  .toggle-group { width: 100%; max-width: 380px; display: flex; gap: 8px; margin-top: 14px; }
+  .toggle-btn {
+    flex: 1; padding: 12px; border-radius: 12px; border: 1px solid var(--maroon-light);
+    background: #fff; color: var(--maroon); font-size: 0.95rem; font-weight: 600; cursor: pointer;
+  }
+  .toggle-btn.active { background: var(--maroon); border-color: var(--maroon); color: #fff; }
 
-// Officer login settings
-var OFFICERS_SHEET = "Officers";                      // columns: Name | PIN | Active
-var MAX_FAILS = 10;                                   // wrong PIN attempts allowed...
-var LOCKOUT_MIN = 15;                                 // ...within this many minutes before everyone is locked out
-var FAIL_KEY = "pin_fail_count";
+  #scan-btn {
+    margin-top: 20px; width: 100%; max-width: 380px; padding: 16px; border: none;
+    border-radius: 14px; background: var(--maroon); color: #fff; font-size: 1.05rem;
+    font-weight: 700; cursor: pointer; box-shadow: 0 2px 10px rgba(122, 26, 43, 0.25);
+  }
+  #scan-btn:active { background: var(--maroon-dark); }
+  #scan-btn:disabled { background: #d8c3c6; cursor: not-allowed; box-shadow: none; }
 
-// Scan confirmation emails (sent to the student's Corp Email after a successful scan)
-var SEND_CONFIRMATION_EMAILS = false;                 // true = also email a receipt after EVERY scan (uses a lot of quota)
-var CONFIRM_ON_ACTIONS = { "in": true, "out": true }; // set "out" to false to email Time In only (saves quota)
+  #status-card {
+    width: 100%; max-width: 380px; margin-top: 20px; padding: 18px 20px; border-radius: 14px;
+    background: var(--card); text-align: center; min-height: 64px; display: flex;
+    align-items: center; justify-content: center; border: 1px solid var(--maroon-pale);
+  }
+  #status-card.success { background: var(--success-bg); border-color: var(--success); }
+  #status-card.error   { background: var(--danger-bg); border-color: var(--danger); }
+  #status-card.idle    { background: var(--card); border-color: var(--maroon-pale); }
+  #status-text { font-size: 1rem; font-weight: 500; }
+  #status-card.idle #status-text { color: var(--text-dim); font-weight: 400; }
 
-// QR code look (used by the QR code emails)
-var QR_COLOR = "7a1a2b";            // QR squares, hex WITHOUT the # (COE maroon). Keep it dark so scanners can read it.
-var QR_BG = "ffffff";               // QR background, hex WITHOUT the #. Keep it light.
-var LOGO_URL = "";                  // public https link to your logo (PNG/JPG). Leave "" for no logo.
-var LOGO_IN_QR_CENTER = true;       // put the logo in the middle of each QR code (needs LOGO_URL)
-var LOGO_IN_EMAIL_HEADER = true;    // show the logo at the top of the QR email (needs LOGO_URL)
+  .spinner {
+    width: 18px; height: 18px; border: 2px solid var(--maroon-pale); border-top-color: var(--maroon);
+    border-radius: 50%; animation: spin 0.7s linear infinite; margin-right: 10px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
 
-// Theme
-var MAROON = "#7a1a2b";
-var MAROON_DARK = "#4d0f1a";
-var MAROON_LIGHT = "#9c2740";
-var MAROON_PALE = "#f3dde1";
-var WHITE = "#ffffff";
+  #manual-toggle {
+    margin-top: 18px; background: none; border: 1px solid var(--maroon); color: var(--maroon);
+    padding: 8px 16px; border-radius: 999px; font-size: 0.8rem; cursor: pointer;
+  }
+  #manual-entry { display: none; width: 100%; max-width: 380px; margin-top: 14px; gap: 8px; }
+  #manual-entry.visible { display: flex; }
+  #manual-id {
+    flex: 1; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--maroon-light);
+    background: #fff; color: var(--text); font-size: 0.9rem;
+  }
+  #manual-submit {
+    padding: 10px 16px; border-radius: 10px; border: none; background: var(--maroon);
+    color: #fff; font-weight: 600; cursor: pointer;
+  }
 
-function getSS() {
-  return SPREADSHEET_ID
-    ? SpreadsheetApp.openById(SPREADSHEET_ID)
-    : SpreadsheetApp.getActiveSpreadsheet();
-}
+  .sync-bar {
+    width: 100%; max-width: 380px; margin-top: 14px; padding: 12px 16px; border-radius: 12px;
+    background: var(--maroon-pale); border: 1px solid var(--maroon-light); color: var(--maroon-dark);
+    font-size: 0.85rem; display: none; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap;
+  }
+  .sync-bar.visible { display: flex; }
+  .sync-actions { display: flex; gap: 6px; }
+  .sync-bar button {
+    background: var(--maroon); color: #fff; border: none; padding: 6px 12px; border-radius: 8px;
+    font-size: 0.8rem; font-weight: 600; cursor: pointer; white-space: nowrap;
+  }
+  .sync-bar button.secondary { background: transparent; border: 1px solid var(--maroon); color: var(--maroon); }
 
-function text(msg) {
-  return ContentService.createTextOutput(msg);
-}
+  .link-btn {
+    margin-top: 10px; background: none; border: none; color: var(--maroon);
+    font-size: 0.78rem; text-decoration: underline; cursor: pointer; padding: 4px;
+  }
+  .conn-badge { width: 100%; max-width: 380px; text-align: center; font-size: 0.75rem; margin-top: 10px; color: var(--text-dim); }
+  .conn-badge.offline { color: var(--danger); }
 
-function json(obj) {
-  return ContentService.createTextOutput(JSON.stringify(obj))
-    .setMimeType(ContentService.MimeType.JSON);
-}
+  /* ---- Add new student (new feature) ---- */
+  #add-toggle {
+    margin-top: 10px; background: none; border: 1px solid var(--maroon); color: var(--maroon);
+    padding: 8px 16px; border-radius: 999px; font-size: 0.8rem; cursor: pointer;
+  }
+  #add-panel {
+    display: none; width: 100%; max-width: 380px; margin-top: 14px; padding: 16px;
+    border-radius: 14px; background: var(--card); border: 1px solid var(--maroon-pale);
+  }
+  #add-panel.visible { display: block; }
+  #add-panel h3 { margin: 0 0 12px; font-size: 0.95rem; color: var(--maroon); }
+  #add-panel label { display: block; margin: 10px 0 4px; font-size: 0.78rem; font-weight: 600; color: var(--text-dim); }
+  #add-panel input[type="text"], #add-panel input[type="email"], #add-panel select {
+    width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--maroon-light);
+    background: #fff; color: var(--text); font-size: 0.9rem;
+  }
+  .add-check { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 0.82rem; }
+  .add-check input { width: 18px; height: 18px; accent-color: var(--maroon); }
+  #add-submit {
+    width: 100%; margin-top: 14px; padding: 13px; border: none; border-radius: 12px;
+    background: var(--maroon); color: #fff; font-size: 0.95rem; font-weight: 700; cursor: pointer;
+  }
+  #add-submit:disabled { background: #d8c3c6; cursor: not-allowed; }
+  #add-result { margin-top: 10px; font-size: 0.82rem; min-height: 1.2em; }
+  #add-result.ok { color: var(--success); }
+  #add-result.err { color: var(--danger); }
 
-// =========================================================
-// OFFICER AUTHENTICATION
-// =========================================================
+  /* ---- Officer sign-in ---- */
+  #pin-overlay {
+    display: none; position: fixed; inset: 0; z-index: 100; background: var(--maroon-dark);
+    align-items: center; justify-content: center; padding: 20px;
+  }
+  #pin-overlay.visible { display: flex; }
+  .pin-box {
+    width: 100%; max-width: 340px; background: #fff; border-radius: 18px; padding: 26px 22px;
+    text-align: center; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+  }
+  .pin-box h2 { margin: 0 0 4px; color: var(--maroon); font-size: 1.15rem; }
+  .pin-box p { margin: 0 0 16px; color: var(--text-dim); font-size: 0.85rem; }
+  #pin-input {
+    width: 100%; padding: 14px; border-radius: 12px; border: 2px solid var(--maroon-light);
+    font-size: 1.4rem; text-align: center; letter-spacing: 0.3em; color: var(--text);
+  }
+  #pin-submit {
+    width: 100%; margin-top: 12px; padding: 14px; border: none; border-radius: 12px;
+    background: var(--maroon); color: #fff; font-size: 1rem; font-weight: 700; cursor: pointer;
+  }
+  #pin-submit:disabled { background: #d8c3c6; }
+  #pin-error { min-height: 1.2em; margin-top: 10px; color: var(--danger); font-size: 0.82rem; }
 
-function getOfficersSheet(ss, create) {
-  var sheet = ss.getSheetByName(OFFICERS_SHEET);
-  if (sheet || !create) return sheet;
+  .officer-bar {
+    display: none; width: 100%; max-width: 380px; margin-bottom: 12px; padding: 8px 12px;
+    border-radius: 10px; background: var(--maroon-pale); color: var(--maroon-dark);
+    font-size: 0.8rem; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .officer-bar.visible { display: flex; }
+  .officer-bar button {
+    background: none; border: 1px solid var(--maroon); color: var(--maroon);
+    border-radius: 8px; padding: 4px 10px; font-size: 0.75rem; cursor: pointer;
+  }
+</style>
+</head>
+<body>
 
-  sheet = ss.insertSheet(OFFICERS_SHEET);
-  sheet.getRange(1, 1, 1, 3).setValues([["Name", "PIN", "Active"]])
-    .setBackground(MAROON).setFontColor(WHITE).setFontWeight("bold")
-    .setHorizontalAlignment("center");
+  <!-- To use your own logo, replace this div with:
+       <img class="logo" src="logo.png" alt="COE logo"> -->
+  <div class="logo">COE</div>
+  <h1>COE Attendance Scanner</h1>
+  <div class="subtitle">Select the event, then scan the student's QR code</div>
 
-  var rows = sheet.getMaxRows() - 1;
-  sheet.getRange(2, 2, rows, 1).setNumberFormat("@");   // PINs stay text, so leading zeros survive
-  sheet.getRange(2, 3, rows, 1)
-    .setDataValidation(SpreadsheetApp.newDataValidation().requireCheckbox().build());
+  <div class="officer-bar" id="officer-bar">
+    <span id="officer-label"></span>
+    <button id="signout-btn">Sign out</button>
+  </div>
 
-  sheet.setColumnWidth(1, 200);
-  sheet.setColumnWidth(2, 120);
-  sheet.setColumnWidth(3, 80);
-  sheet.setFrozenRows(1);
-  return sheet;
-}
+  <div id="pin-overlay">
+    <div class="pin-box">
+      <h2>Officer Sign-In</h2>
+      <p>Enter your officer PIN to use the scanner.</p>
+      <input id="pin-input" type="password" inputmode="numeric" autocomplete="off" placeholder="PIN">
+      <button id="pin-submit">Sign In</button>
+      <div id="pin-error"></div>
+    </div>
+  </div>
 
-function findOfficer(ss, pin) {
-  var sheet = getOfficersSheet(ss, false);
-  if (!sheet) return { sheetMissing: true };
+  <div id="reader-wrapper">
+    <div id="reader"></div>
+    <div id="reader-overlay">Select an event, then tap "Scan QR Code"</div>
+  </div>
 
-  var data = sheet.getDataRange().getValues();
-  for (var i = 1; i < data.length; i++) {
-    var rowPin = String(data[i][1]).trim();
-    if (rowPin && rowPin === pin) {
-      return {
-        found: true,
-        name: String(data[i][0]).trim() || "Officer",
-        active: String(data[i][2]).trim().toUpperCase() === "TRUE"
-      };
+  <div class="event-row">
+    <select id="event-select">
+      <option value="">Loading events…</option>
+    </select>
+    <button id="refresh-events" title="Reload event list">↻</button>
+  </div>
+  <div class="event-hint" id="event-hint"></div>
+
+  <div class="toggle-group" id="session-group">
+    <button class="toggle-btn active" data-value="AM">AM</button>
+    <button class="toggle-btn" data-value="PM">PM</button>
+  </div>
+
+  <div class="toggle-group" id="action-group">
+    <button class="toggle-btn active" data-value="in">Log In</button>
+    <button class="toggle-btn" data-value="out">Log Out</button>
+  </div>
+
+  <button id="scan-btn">Scan QR Code</button>
+
+  <div id="status-card" class="idle">
+    <span id="status-text">Waiting for scan…</span>
+  </div>
+
+  <button id="manual-toggle">Enter ID manually</button>
+  <div id="manual-entry">
+    <input id="manual-id" type="text" placeholder="Student number" />
+    <button id="manual-submit">Submit</button>
+  </div>
+
+  <!-- NEW FEATURE: add a new student to a roster sheet from the scanner -->
+  <button id="add-toggle">➕ Add new student</button>
+  <div id="add-panel">
+    <h3>Add New Student</h3>
+
+    <label for="add-name">Full name</label>
+    <input id="add-name" type="text" autocomplete="off" placeholder="e.g. Dela Cruz, Juan A.">
+
+    <label for="add-id">Student number</label>
+    <input id="add-id" type="text" autocomplete="off" placeholder="e.g. 2023-4-0422">
+
+    <label for="add-email">Corporate email</label>
+    <input id="add-email" type="email" autocomplete="off" inputmode="email" placeholder="name@school.edu.ph">
+
+    <label for="add-program">Program</label>
+    <select id="add-program">
+      <option value="">— Select program —</option>
+      <option value="BSPE">BSPE</option>
+      <option value="BSME">BSME</option>
+      <option value="BSCE">BSCE</option>
+      <option value="BSEE">BSEE</option>
+    </select>
+
+    <label for="add-block">Year / block (optional)</label>
+    <input id="add-block" type="text" autocomplete="off" placeholder="e.g. 3A  →  saved as BSPE-3A">
+
+    <label class="add-check"><input id="add-sendqr" type="checkbox" checked> Email the QR code to the student now</label>
+
+    <button id="add-submit">Add Student</button>
+    <div id="add-result"></div>
+  </div>
+
+  <div class="sync-bar" id="sync-bar">
+    <span id="sync-text">0 scans waiting to sync</span>
+    <div class="sync-actions">
+      <button id="backup-btn" class="secondary">Backup</button>
+      <button id="sync-now-btn">Sync Now</button>
+    </div>
+  </div>
+
+  <button id="restore-btn" class="link-btn">Restore from backup file</button>
+  <input type="file" id="restore-file-input" accept="application/json" style="display:none;">
+
+  <div class="conn-badge" id="conn-badge">● Online</div>
+
+  <script>
+    // =======================================================
+    // CONFIG — paste the /exec URL from your NEW deployment
+    // =======================================================
+    const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwJlC_wEX_NzVprRRvoaPh5l-lpvDdmMqx4b3WMnyV89nRcc4roqQRrc4f0-0kyvmhkPg/exec";
+    const DEVICE_KEY = "COE_ATTENDANCE"; // must match SECRET_KEY in Code.gs
+    // =======================================================
+
+    const statusCard = document.getElementById("status-card");
+    const statusText = document.getElementById("status-text");
+
+    let isProcessing = false;
+    let selectedSession = "AM";
+    let selectedAction = "in";
+    let selectedEvent = "";
+
+    // ---------- Toggles ----------
+    function setupToggleGroup(groupId, onChange) {
+      const buttons = document.getElementById(groupId).querySelectorAll(".toggle-btn");
+      buttons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          buttons.forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          onChange(btn.dataset.value);
+        });
+      });
     }
-  }
-  return { found: false };
-}
+    setupToggleGroup("session-group", (v) => { selectedSession = v; });
+    setupToggleGroup("action-group", (v) => { selectedAction = v; });
 
-/**
- * Checks the PIN sent by the scanner. After MAX_FAILS wrong PINs within
- * LOCKOUT_MIN minutes, all PIN checks are refused (even correct ones)
- * until the counter expires or an admin runs "Unlock PIN Lockout".
- */
-function authenticate(ss, pinRaw) {
-  var cache = CacheService.getScriptCache();
-  var fails = parseInt(cache.get(FAIL_KEY) || "0", 10);
-
-  if (fails >= MAX_FAILS) {
-    return { ok: false, message: "Too many failed attempts. Try again in " + LOCKOUT_MIN + " minutes." };
-  }
-
-  var pin = String(pinRaw || "").trim();
-  if (!pin) {
-    return { ok: false, message: "Not authorized: PIN required." };
-  }
-
-  var officer = findOfficer(ss, pin);
-  if (officer.sheetMissing) {
-    return { ok: false, message: "Not authorized: Officers sheet is not set up yet." };
-  }
-  if (officer.found && officer.active) {
-    return { ok: true, name: officer.name };
-  }
-
-  cache.put(FAIL_KEY, String(fails + 1), LOCKOUT_MIN * 60);
-  return { ok: false, message: "Not authorized: invalid or inactive PIN." };
-}
-
-// =========================================================
-// WEB APP ENDPOINT (used by the scanner)
-// =========================================================
-
-function doGet(e) {
-  if (!e || !e.parameter) return text("No parameters provided.");
-  var p = e.parameter;
-
-  // Layer 1: device key
-  if (p.key !== SECRET_KEY) return text("Unauthorized device");
-
-  var action = (p.action || "").trim().toLowerCase();
-  var wantsJson = (action === "getevents" || action === "listevents" ||
-                   action === "verify" || p.getEvents === "1");
-
-  // Layer 2: officer PIN
-  var ss, auth;
-  try {
-    ss = getSS();
-    auth = authenticate(ss, p.pin);
-  } catch (err) {
-    return wantsJson ? json({ status: "error", message: err.message, events: [] }) : text("Error: " + err.message);
-  }
-  if (!auth.ok) {
-    return wantsJson ? json({ status: "error", message: auth.message, events: [] }) : text(auth.message);
-  }
-
-  // --- PIN check used by the scanner's sign-in screen ---
-  if (action === "verify") {
-    return json({ status: "success", name: auth.name });
-  }
-
-  // --- Scanner dropdown: list of events ---
-  if (action === "getevents" || action === "listevents" || p.getEvents === "1") {
-    try {
-      return json({ status: "success", events: getEventNames(ss) });
-    } catch (err) {
-      return json({ status: "error", message: err.message, events: [] });
+    // ---------- Status helpers ----------
+    function setStatus(message, type) {
+      statusCard.className = type;
+      statusText.textContent = message;
     }
-  }
-
-  var lock = LockService.getScriptLock();
-  try {
-    lock.waitLock(30000);
-  } catch (err) {
-    return text("Server busy, please try again");
-  }
-
-  try {
-    var eventName = (p.event || "").trim().toUpperCase();
-    var empID = (p.id || "").trim();
-    var session = (p.session || "").trim().toUpperCase();   // AM / PM
-    // action is "in" or "out"
-
-    if (!eventName) return text("No event selected");
-    if (!empID) return text("No Student ID");
-    if (session !== "AM" && session !== "PM") return text("Invalid or missing session (AM/PM)");
-    if (action !== "in" && action !== "out") return text("Invalid or missing action (in/out)");
-
-    var sheet = ss.getSheetByName(EVENT_PREFIX + eventName);
-    if (!sheet) return text("Event not found: " + eventName);
-    ensureScannedByHeader(sheet);   // upgrades event sheets made before the PIN feature
-
-    // Scan time (scanner sends the exact moment of scan, even if synced later)
-    var now = new Date();
-    if (p.clientTime) {
-      var parsed = new Date(p.clientTime);
-      if (!isNaN(parsed.getTime())) now = parsed;
+    function setLoading(message) {
+      statusCard.className = "idle";
+      statusText.innerHTML = "";
+      const spinner = document.createElement("span");
+      spinner.className = "spinner";
+      statusText.appendChild(spinner);
+      statusText.appendChild(document.createTextNode(message));
     }
-    var tz = Session.getScriptTimeZone();
-    var dateToday = Utilities.formatDate(now, tz, "yyyy-MM-dd");
-    var timeNow = Utilities.formatDate(now, tz, "HH:mm:ss");
 
-    var student = findStudent(ss, empID);
-    if (!student.found) return text("Invalid Student ID");
+    // =======================================================
+    // EVENT DROPDOWN (loaded from Code.gs, cached for offline)
+    // =======================================================
+    const EVENTS_CACHE_KEY = "coe_attendance_events";
+    const SELECTED_EVENT_KEY = "coe_attendance_selected_event";
+    const eventSelect = document.getElementById("event-select");
+    const eventHint = document.getElementById("event-hint");
+    const refreshEventsBtn = document.getElementById("refresh-events");
 
-    var columnMap = {
-      AM: { "in": COL.AM_IN, "out": COL.AM_OUT },
-      PM: { "in": COL.PM_IN, "out": COL.PM_OUT }
-    };
-    var targetCol = columnMap[session][action];
-    var label = session + " " + (action === "in" ? "Time In" : "Time Out");
-    var suffix = " (" + eventName + ")";
+    function readCachedEvents() {
+      try { return JSON.parse(localStorage.getItem(EVENTS_CACHE_KEY)) || []; }
+      catch (e) { return []; }
+    }
 
-    // Find today's row for this student in this event
-    var data = sheet.getDataRange().getValues();
-    var rowIndex = -1;
-    for (var i = EVENT_FIRST_ROW - 1; i < data.length; i++) {
-      if (String(data[i][COL.ID - 1]).trim() === empID &&
-          toDateStr(data[i][COL.DATE - 1], tz) === dateToday) {
-        rowIndex = i + 1;
-        break;
+    function renderEvents(events) {
+      const previous = selectedEvent || localStorage.getItem(SELECTED_EVENT_KEY) || "";
+      eventSelect.innerHTML = "";
+
+      const placeholder = document.createElement("option");
+      placeholder.value = "";
+      placeholder.textContent = events.length ? "— Select an event —" : "No events found";
+      eventSelect.appendChild(placeholder);
+
+      events.forEach((name) => {
+        const opt = document.createElement("option");
+        opt.value = name;
+        opt.textContent = name;
+        eventSelect.appendChild(opt);
+      });
+
+      if (previous && events.indexOf(previous) !== -1) {
+        eventSelect.value = previous;
+      }
+      applyEventSelection();
+    }
+
+    function applyEventSelection() {
+      selectedEvent = eventSelect.value;
+      if (selectedEvent) {
+        localStorage.setItem(SELECTED_EVENT_KEY, selectedEvent);
+        eventSelect.classList.add("chosen");
+      } else {
+        eventSelect.classList.remove("chosen");
       }
     }
 
-    // No row yet: create it
-    if (rowIndex === -1) {
-      var newRow = Math.max(sheet.getLastRow() + 1, EVENT_FIRST_ROW);
-      var rowData = new Array(NUM_COLS).fill("");
-      rowData[COL.NAME - 1] = student.name;
-      rowData[COL.ID - 1] = empID;
-      rowData[COL.EMAIL - 1] = student.email;
-      rowData[COL.PROGRAM - 1] = student.program;
-      rowData[COL.DATE - 1] = now;
-      rowData[targetCol - 1] = timeNow;
-      rowData[COL.SCANNED_BY - 1] = auth.name;
+    eventSelect.addEventListener("change", applyEventSelection);
 
-      sheet.getRange(newRow, 1, 1, NUM_COLS).setValues([rowData]);
-      sheet.getRange(newRow, COL.DATE).setNumberFormat("yyyy-mm-dd");
-      lock.releaseLock(); // free the lock before the (slower) email step
-      sendScanConfirmation(student, eventName, label, action, dateToday, timeNow, auth.name);
-      return text(label + " Recorded for " + student.name + suffix);
+    async function loadEvents() {
+      if (!officerPin) return;
+      eventHint.textContent = "";
+      refreshEventsBtn.disabled = true;
+      try {
+        const url = SCRIPT_URL + "?key=" + encodeURIComponent(DEVICE_KEY) + "&action=getevents&pin=" + encodeURIComponent(officerPin);
+        const response = await fetch(url, { method: "GET" });
+        const data = await response.json();
+        if (data.status !== "success") {
+          const msg = data.message || "Failed to load events";
+          if (/not authorized/i.test(msg)) {
+            forgetPin();
+            showPinScreen("Your PIN is no longer valid. Please enter it again.");
+          } else {
+            eventHint.textContent = msg;
+          }
+          refreshEventsBtn.disabled = false;
+          return;
+        }
+
+        localStorage.setItem(EVENTS_CACHE_KEY, JSON.stringify(data.events));
+        renderEvents(data.events);
+        if (data.events.length === 0) {
+          eventHint.textContent = 'No event sheets yet. In the Google Sheet, use Attendance Tools → Create New Event Sheet, then tap ↻.';
+        }
+      } catch (err) {
+        const cached = readCachedEvents();
+        renderEvents(cached);
+        eventHint.textContent = cached.length
+          ? "Offline or server unreachable — using saved event list."
+          : "Could not load events. Check SCRIPT_URL / deployment access, then tap ↻.";
+      }
+      refreshEventsBtn.disabled = false;
     }
 
-    // Row exists: don't overwrite a real time
-    var existing = sheet.getRange(rowIndex, targetCol).getValue();
-    if (existing && existing !== "-") {
-      return text(label + " already recorded for " + student.name + suffix);
+    refreshEventsBtn.addEventListener("click", loadEvents);
+
+    // =======================================================
+    // OFFICER SIGN-IN (PIN is checked by Code.gs against the Officers sheet)
+    // =======================================================
+    const PIN_KEY = "coe_attendance_pin";
+    const OFFICER_KEY = "coe_attendance_officer";
+    let officerPin = localStorage.getItem(PIN_KEY) || "";
+    let officerName = localStorage.getItem(OFFICER_KEY) || "";
+
+    const pinOverlay = document.getElementById("pin-overlay");
+    const pinInput = document.getElementById("pin-input");
+    const pinSubmit = document.getElementById("pin-submit");
+    const pinError = document.getElementById("pin-error");
+    const officerBar = document.getElementById("officer-bar");
+    const officerLabel = document.getElementById("officer-label");
+
+    function showPinScreen(message) {
+      pinError.textContent = message || "";
+      pinInput.value = "";
+      pinOverlay.classList.add("visible");
+      officerBar.classList.remove("visible");
+      setTimeout(() => pinInput.focus(), 50);
     }
 
-    sheet.getRange(rowIndex, targetCol).setValue(timeNow);
-
-    // Keep a record of every officer who logged something on this row
-    var byCell = sheet.getRange(rowIndex, COL.SCANNED_BY);
-    var current = String(byCell.getValue() || "").trim();
-    if (!current) {
-      byCell.setValue(auth.name);
-    } else if (current.split(", ").indexOf(auth.name) === -1) {
-      byCell.setValue(current + ", " + auth.name);
+    function hidePinScreen() {
+      pinOverlay.classList.remove("visible");
     }
 
-    lock.releaseLock(); // free the lock before the (slower) email step
-    sendScanConfirmation(student, eventName, label, action, dateToday, timeNow, auth.name);
-    return text(label + " Recorded for " + student.name + suffix);
+    function updateOfficerBar() {
+      officerLabel.textContent = "Signed in as " + (officerName || "officer");
+      officerBar.classList.add("visible");
+    }
 
-  } catch (err) {
-    return text("Error: " + err.message);
-  } finally {
-    lock.releaseLock();
-  }
-}
+    function forgetPin() {
+      officerPin = "";
+      officerName = "";
+      localStorage.removeItem(PIN_KEY);
+      localStorage.removeItem(OFFICER_KEY);
+    }
 
-/**
- * Emails the student a receipt for a scan that was just recorded.
- * Never throws: if the email fails (bad address, daily quota reached),
- * the attendance is already saved and the scan still reports success.
- */
-function sendScanConfirmation(student, eventName, label, action, dateStr, timeStr, officerName) {
-  if (!SEND_CONFIRMATION_EMAILS || !CONFIRM_ON_ACTIONS[action]) return;
+    async function verifyPin(pin) {
+      try {
+        const url = SCRIPT_URL + "?key=" + encodeURIComponent(DEVICE_KEY)
+          + "&action=verify&pin=" + encodeURIComponent(pin);
+        const response = await fetch(url, { method: "GET" });
+        const data = await response.json();
+        if (data.status === "success") return { ok: true, name: data.name };
+        return { ok: false, message: data.message || "PIN not accepted." };
+      } catch (err) {
+        return { ok: false, message: "Can't reach the server. Check your connection and try again." };
+      }
+    }
 
-  var email = String(student.email || "").trim();
-  if (email.indexOf("@") === -1) return;
+    async function submitPin() {
+      const pin = pinInput.value.trim();
+      if (!pin) { pinError.textContent = "Enter your PIN."; return; }
 
-  try {
-    var html =
-      "<p>Hi " + student.name + ",</p>" +
-      "<p>Your attendance was recorded.</p>" +
-      "<table style='border-collapse:collapse'>" +
-      "<tr><td style='padding:2px 12px 2px 0'><b>Event</b></td><td>" + eventName + "</td></tr>" +
-      "<tr><td style='padding:2px 12px 2px 0'><b>Entry</b></td><td>" + label + "</td></tr>" +
-      "<tr><td style='padding:2px 12px 2px 0'><b>Date</b></td><td>" + dateStr + "</td></tr>" +
-      "<tr><td style='padding:2px 12px 2px 0'><b>Time</b></td><td>" + timeStr + "</td></tr>" +
-      "<tr><td style='padding:2px 12px 2px 0'><b>Recorded by</b></td><td>" + officerName + "</td></tr>" +
-      "</table>" +
-      "<p>If this wasn't you, or the details look wrong, please tell an officer.</p>";
+      pinSubmit.disabled = true;
+      pinSubmit.textContent = "Checking…";
+      pinError.textContent = "";
 
-    GmailApp.sendEmail(email, "Attendance recorded: " + eventName + " (" + label + ")",
-      "Attendance recorded: " + eventName + " - " + label + " on " + dateStr + " at " + timeStr + ".", {
-        htmlBody: html,
-        name: "COE Attendance System"
-      });
-  } catch (err) {
-    Logger.log("Confirmation email failed for " + email + ": " + err.message);
-  }
-}
+      const result = await verifyPin(pin);
 
-function toDateStr(v, tz) {
-  if (!v) return "";
-  if (Object.prototype.toString.call(v) === "[object Date]") {
-    return Utilities.formatDate(v, tz, "yyyy-MM-dd");
-  }
-  var d = new Date(v);
-  return isNaN(d.getTime()) ? String(v).trim() : Utilities.formatDate(d, tz, "yyyy-MM-dd");
-}
+      pinSubmit.disabled = false;
+      pinSubmit.textContent = "Sign In";
 
-function getEventNames(ss) {
-  var names = [];
-  ss.getSheets().forEach(function (s) {
-    var n = s.getName();
-    if (n.indexOf(EVENT_PREFIX) === 0) names.push(n.substring(EVENT_PREFIX.length).trim());
-  });
-  return names;
-}
+      if (!result.ok) {
+        pinError.textContent = result.message;
+        pinInput.value = "";
+        return;
+      }
 
-// =========================================================
-// STUDENT LOOKUP (across BSPE / BSME / BSCE / BSEE)
-// =========================================================
+      officerPin = pin;
+      officerName = result.name;
+      localStorage.setItem(PIN_KEY, officerPin);
+      localStorage.setItem(OFFICER_KEY, officerName);
+      hidePinScreen();
+      updateOfficerBar();
+      setStatus("Signed in as " + officerName, "idle");
+      loadEvents();
+      syncQueue();
+    }
 
-function findStudent(ss, empID) {
-  var target = String(empID).trim();
-  for (var s = 0; s < STUDENT_SHEETS.length; s++) {
-    var sheet = ss.getSheetByName(STUDENT_SHEETS[s]);
-    if (!sheet) continue;
-    var data = sheet.getDataRange().getValues();
-    for (var j = ROSTER_FIRST_ROW - 1; j < data.length; j++) {
-      if (String(data[j][1]).trim() === target) {
+    pinSubmit.addEventListener("click", submitPin);
+    pinInput.addEventListener("keydown", (e) => { if (e.key === "Enter") submitPin(); });
+
+    document.getElementById("signout-btn").addEventListener("click", () => {
+      const pending = getQueue().length;
+      if (pending > 0 && !confirm(pending + " scan(s) are still waiting to sync. They will sync after the next sign-in. Sign out anyway?")) {
+        return;
+      }
+      forgetPin();
+      showPinScreen("");
+    });
+
+    // ---------- QR payload: "StudentNumber|Name|Program" ----------
+    function parseQrPayload(text) {
+      const parts = text.split("|");
+      if (parts.length >= 2) {
         return {
-          found: true,
-          name: data[j][0],
-          email: data[j][2],
-          program: data[j][3],
-          sheetName: STUDENT_SHEETS[s],
-          row: j + 1
+          id: parts[0].trim(),
+          name: parts[1] ? parts[1].trim() : null,
+          program: parts[2] ? parts[2].trim() : null
         };
       }
+      return { id: text.trim(), name: null, program: null };
     }
-  }
-  return { found: false };
-}
 
-// =========================================================
-// EVENT SHEET CREATION (matches the reference layout)
-// =========================================================
+    // =======================================================
+    // SUBMIT A SCAN
+    // =======================================================
+    async function submitScan(payload) {
+      if (isProcessing) return;
 
-function createEventSheet(ss, eventName) {
-  var clean = String(eventName || "").trim().toUpperCase();
-  if (!clean) throw new Error("Event name cannot be empty");
+      if (typeof payload === "string") {
+        payload = { id: payload, name: null, program: null };
+      }
 
-  var sheetName = EVENT_PREFIX + clean;
-  var existing = ss.getSheetByName(sheetName);
-  if (existing) return existing;
+      if (!officerPin) {
+        showPinScreen("Enter your officer PIN to continue.");
+        return;
+      }
 
-  var sheet = ss.insertSheet(sheetName);
+      if (!selectedEvent) {
+        setStatus("⚠️ Select an event first.", "error");
+        if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
+        return;
+      }
 
-  // Row 1: title + session banners
-  sheet.getRange(1, 1, 1, 5).merge().setValue("EVENT: " + clean)
-    .setBackground(MAROON).setFontColor(WHITE).setFontWeight("bold")
-    .setFontSize(12).setHorizontalAlignment("center").setVerticalAlignment("middle");
+      isProcessing = true;
 
-  sheet.getRange(1, COL.AM_IN, 1, 2).merge().setValue("AM SESSION")
-    .setBackground(MAROON_LIGHT).setFontColor(WHITE).setFontWeight("bold")
-    .setFontSize(11).setHorizontalAlignment("center").setVerticalAlignment("middle");
+      const displayLabel = payload.name
+        ? payload.name + (payload.program ? " (" + payload.program + ")" : "")
+        : payload.id;
 
-  sheet.getRange(1, COL.PM_IN, 1, 2).merge().setValue("PM SESSION")
-    .setBackground(MAROON_DARK).setFontColor(WHITE).setFontWeight("bold")
-    .setFontSize(11).setHorizontalAlignment("center").setVerticalAlignment("middle");
+      const scanRecord = {
+        id: payload.id,
+        session: selectedSession,
+        action: selectedAction,
+        event: selectedEvent,
+        clientTime: new Date().toISOString() // exact scan moment, kept even if synced later
+      };
 
-  sheet.getRange(1, COL.SCANNED_BY).setBackground(MAROON_DARK);
+      const contextLabel = selectedEvent + " · " + selectedSession + " " +
+        (selectedAction === "in" ? "Time In" : "Time Out");
 
-  // Row 2: column headers
-  var headers = ["Name", "Student ID", "Corp Email", "Program Block", "Date",
-                 "AM Time In", "AM Time Out", "PM Time In", "PM Time Out", "Scanned By"];
-  sheet.getRange(2, 1, 1, NUM_COLS).setValues([headers])
-    .setBackground(MAROON_PALE).setFontColor(MAROON_DARK).setFontWeight("bold")
-    .setFontSize(10).setHorizontalAlignment("center").setVerticalAlignment("middle");
-  sheet.getRange(2, COL.AM_IN, 1, 2).setFontColor(MAROON_LIGHT);
+      setLoading("Recording " + displayLabel + " (" + contextLabel + ")…");
 
-  sheet.setRowHeight(1, 32);
-  sheet.setRowHeight(2, 26);
+      const result = await sendToServer(scanRecord);
 
-  var widths = [200, 130, 220, 130, 110, 105, 105, 105, 105, 160];
-  widths.forEach(function (w, i) { sheet.setColumnWidth(i + 1, w); });
+      if (result.ok) {
+        const lower = result.text.toLowerCase();
+        if (lower.includes("recorded") && !lower.includes("already")) {
+          setStatus("✅ " + result.text, "success");
+          if (navigator.vibrate) navigator.vibrate(120);
+        } else {
+          setStatus("⚠️ " + result.text, "error");
+          if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
+        }
+      } else {
+        queueScan(scanRecord); // nothing is lost: it syncs once the problem is fixed
+        if (result.authFailed) {
+          forgetPin();
+          showPinScreen("Your PIN was not accepted. Enter it again — the scan for " + displayLabel + " was saved and will sync after.");
+        } else if (result.locked) {
+          setStatus("🔒 " + result.text + " Scan for " + displayLabel + " saved and will sync later.", "error");
+        } else {
+          setStatus("📥 Saved offline for " + displayLabel + " — will sync when online", "idle");
+        }
+        if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
+      }
 
-  // Keep times as plain text so Sheets doesn't convert them; format dates
-  sheet.getRange(EVENT_FIRST_ROW, COL.AM_IN, sheet.getMaxRows() - 2, 4).setNumberFormat("@");
-  sheet.getRange(EVENT_FIRST_ROW, COL.DATE, sheet.getMaxRows() - 2, 1).setNumberFormat("yyyy-mm-dd");
-  sheet.getRange(EVENT_FIRST_ROW, COL.DATE, sheet.getMaxRows() - 2, 5).setHorizontalAlignment("center");
+      isProcessing = false;
+    }
 
-  sheet.setFrozenRows(2);
-  sheet.getRange(1, 1, 2, NUM_COLS)
-    .setBorder(true, true, true, true, true, true, MAROON, SpreadsheetApp.BorderStyle.SOLID);
+    // Returns { ok, text }. Never throws.
+    // ok:false means "couldn't get a usable answer" → scan is queued and retried.
+    async function sendToServer(record) {
+      try {
+        const url = SCRIPT_URL
+          + "?id=" + encodeURIComponent(record.id)
+          + "&key=" + encodeURIComponent(DEVICE_KEY)
+          + "&session=" + encodeURIComponent(record.session)
+          + "&action=" + encodeURIComponent(record.action)
+          + "&event=" + encodeURIComponent(record.event || "")
+          + "&clientTime=" + encodeURIComponent(record.clientTime)
+          + "&pin=" + encodeURIComponent(officerPin);
 
-  return sheet;
-}
+        const response = await fetch(url, { method: "GET" });
+        const text = (await response.text()).trim();
 
-/** Adds the "Scanned By" header to event sheets that were created before this column existed. */
-function ensureScannedByHeader(sheet) {
-  var header = sheet.getRange(2, COL.SCANNED_BY);
-  if (String(header.getValue()).trim() !== "") return;
+        // Server is temporarily busy (script lock) — retry later
+        if (/server busy/i.test(text)) return { ok: false, text: "" };
 
-  sheet.getRange(1, COL.SCANNED_BY).setBackground(MAROON_DARK);
-  header.setValue("Scanned By")
-    .setBackground(MAROON_PALE).setFontColor(MAROON_DARK).setFontWeight("bold")
-    .setFontSize(10).setHorizontalAlignment("center").setVerticalAlignment("middle");
-  sheet.setColumnWidth(COL.SCANNED_BY, 160);
-}
+        // PIN rejected / temporarily locked out — keep the scan queued
+        if (/^not authorized/i.test(text)) return { ok: false, authFailed: true, text: text };
+        if (/too many failed/i.test(text)) return { ok: false, locked: true, text: text };
 
-// =========================================================
-// MENU
-// =========================================================
+        // Got an HTML page (e.g. Google login) instead of our script's reply
+        if (text.charAt(0) === "<") {
+          return { ok: true, text: "Server returned an unexpected page. Check that the deployment access is set to \"Anyone\"." };
+        }
 
-function onOpen() {
-  SpreadsheetApp.getUi()
-    .createMenu("Attendance Tools")
-    .addItem("Create New Event Sheet", "createEventPrompt")
-    .addItem("List All Event Sheets", "listAllEventsDialog")
-    .addSeparator()
-    .addItem("Set Up Officers Sheet", "setupOfficersSheet")
-    .addItem("Add Officer (auto-generate PIN)", "addOfficerPrompt")
-    .addItem("Unlock PIN Lockout", "unlockPinLockout")
-    .addSeparator()
-    .addItem("Email QR Codes to All Students", "sendQRCodesToAllStudents")
-    .addItem("Email QR Code to Selected Row", "sendQRCodeToSelectedRow")
-    .addItem("Send Test QR Email to Me", "sendTestQRToMe")
-    .addSeparator()
-    .addItem("Mark Missing / Absent as Dash (-)", "markMissingAsDash")
-    .addItem("Email Attendance Summary (Current Event)", "emailEventSummary")
-    .addToUi();
-}
-
-function createEventPrompt() {
-  var ui = SpreadsheetApp.getUi();
-  var res = ui.prompt("Create New Event Sheet",
-    "Enter the event name (will be capitalized):", ui.ButtonSet.OK_CANCEL);
-  if (res.getSelectedButton() !== ui.Button.OK) return;
-
-  var name = (res.getResponseText() || "").trim().toUpperCase();
-  if (!name) { ui.alert("Event name cannot be blank."); return; }
-
-  var ss = getSS();
-  if (ss.getSheetByName(EVENT_PREFIX + name)) {
-    ui.alert("Sheet '" + EVENT_PREFIX + name + "' already exists!");
-    return;
-  }
-  ss.setActiveSheet(createEventSheet(ss, name));
-  ui.alert("Event sheet '" + EVENT_PREFIX + name + "' created.");
-}
-
-function listAllEventsDialog() {
-  var names = getEventNames(getSS());
-  var ui = SpreadsheetApp.getUi();
-  if (names.length === 0) {
-    ui.alert("No event sheets yet. Use 'Create New Event Sheet'.");
-  } else {
-    ui.alert("Event Sheets (" + names.length + "):\n\n• " + names.join("\n• "));
-  }
-}
-
-// =========================================================
-// OFFICER MANAGEMENT (menu actions)
-// =========================================================
-
-function setupOfficersSheet() {
-  var ss = getSS();
-  var ui = SpreadsheetApp.getUi();
-  var existed = !!ss.getSheetByName(OFFICERS_SHEET);
-  var sheet = getOfficersSheet(ss, true);
-  ss.setActiveSheet(sheet);
-
-  ui.alert(existed
-    ? "The Officers sheet already exists."
-    : "Officers sheet created.\n\nAdd one row per officer: Name, a PIN (6+ digits recommended), and tick Active.\n" +
-      "Or use 'Add Officer (auto-generate PIN)' to do it for you.\n\n" +
-      "To remove someone's access, untick Active (or delete the row). It takes effect immediately.");
-}
-
-function nextEmptyOfficerRow(sheet) {
-  var names = sheet.getRange(2, 1, sheet.getMaxRows() - 1, 1).getValues();
-  for (var i = 0; i < names.length; i++) {
-    if (String(names[i][0]).trim() === "") return i + 2;
-  }
-  sheet.insertRowAfter(sheet.getMaxRows());
-  return sheet.getMaxRows();
-}
-
-function generatePin(sheet) {
-  var used = {};
-  sheet.getRange(2, 2, sheet.getMaxRows() - 1, 1).getValues().forEach(function (r) {
-    used[String(r[0]).trim()] = true;
-  });
-  var pin;
-  do {
-    pin = ("000000" + Math.floor(Math.random() * 1000000)).slice(-6);
-  } while (used[pin]);
-  return pin;
-}
-
-function addOfficerPrompt() {
-  var ui = SpreadsheetApp.getUi();
-  var res = ui.prompt("Add Officer", "Officer's name:", ui.ButtonSet.OK_CANCEL);
-  if (res.getSelectedButton() !== ui.Button.OK) return;
-
-  var name = (res.getResponseText() || "").trim();
-  if (!name) { ui.alert("Name cannot be blank."); return; }
-
-  var sheet = getOfficersSheet(getSS(), true);
-  var pin = generatePin(sheet);
-  var row = nextEmptyOfficerRow(sheet);
-
-  sheet.getRange(row, 1).setValue(name);
-  sheet.getRange(row, 2).setNumberFormat("@").setValue(pin);
-  sheet.getRange(row, 3)
-    .setDataValidation(SpreadsheetApp.newDataValidation().requireCheckbox().build())
-    .setValue(true);
-
-  ui.alert(name + " added.\n\nTheir PIN is: " + pin +
-           "\n\nGive it to them privately. It is also visible in the Officers sheet.");
-}
-
-function unlockPinLockout() {
-  CacheService.getScriptCache().remove(FAIL_KEY);
-  SpreadsheetApp.getUi().alert("PIN lockout cleared. Officers can sign in again.");
-}
-
-// =========================================================
-// MARK MISSING / ABSENT (active event sheet, today's date)
-// =========================================================
-
-function markMissingAsDash() {
-  var ss = getSS();
-  var sheet = ss.getActiveSheet();
-  var ui = SpreadsheetApp.getUi();
-
-  if (sheet.getName().indexOf(EVENT_PREFIX) !== 0) {
-    ui.alert("Open the Event sheet first (tab name starts with \"" + EVENT_PREFIX + "\"), then run this again.");
-    return;
-  }
-  ensureScannedByHeader(sheet);
-
-  var tz = Session.getScriptTimeZone();
-  var today = Utilities.formatDate(new Date(), tz, "yyyy-MM-dd");
-  var data = sheet.getDataRange().getValues();
-  var seen = {};
-  var filled = 0;
-
-  // 1) Blank time slots for students who scanned today
-  for (var i = EVENT_FIRST_ROW - 1; i < data.length; i++) {
-    if (toDateStr(data[i][COL.DATE - 1], tz) !== today) continue;
-    seen[String(data[i][COL.ID - 1]).trim()] = true;
-    for (var c = COL.AM_IN; c <= COL.PM_OUT; c++) {
-      if (!data[i][c - 1]) {
-        sheet.getRange(i + 1, c).setValue("-");
-        filled++;
+        return { ok: true, text: text };
+      } catch (err) {
+        return { ok: false, text: "" };
       }
     }
-  }
 
-  // 2) Students with no row today
-  var absentRows = [];
-  STUDENT_SHEETS.forEach(function (sn) {
-    var rs = ss.getSheetByName(sn);
-    if (!rs) return;
-    var rd = rs.getDataRange().getValues();
-    for (var j = ROSTER_FIRST_ROW - 1; j < rd.length; j++) {
-      var id = String(rd[j][1]).trim();
-      if (!id || seen[id]) continue;
-      seen[id] = true;
-      var row = new Array(NUM_COLS).fill("");
-      row[COL.NAME - 1] = rd[j][0];
-      row[COL.ID - 1] = id;
-      row[COL.EMAIL - 1] = rd[j][2];
-      row[COL.PROGRAM - 1] = rd[j][3];
-      row[COL.DATE - 1] = new Date();
-      for (var c = COL.AM_IN; c <= COL.PM_OUT; c++) row[c - 1] = "-";
-      row[COL.SCANNED_BY - 1] = "System (absent)";
-      absentRows.push(row);
+    // =======================================================
+    // OFFLINE QUEUE
+    // =======================================================
+    const QUEUE_KEY = "coe_attendance_pending_scans";
+    const syncBar = document.getElementById("sync-bar");
+    const syncText = document.getElementById("sync-text");
+    const syncNowBtn = document.getElementById("sync-now-btn");
+    const connBadge = document.getElementById("conn-badge");
+    let isSyncing = false;
+
+    function getQueue() {
+      try { return JSON.parse(localStorage.getItem(QUEUE_KEY)) || []; }
+      catch (e) { return []; }
     }
-  });
-
-  if (absentRows.length > 0) {
-    var start = Math.max(sheet.getLastRow() + 1, EVENT_FIRST_ROW);
-    sheet.getRange(start, 1, absentRows.length, NUM_COLS).setValues(absentRows);
-    sheet.getRange(start, COL.DATE, absentRows.length, 1).setNumberFormat("yyyy-mm-dd");
-  }
-
-  ui.alert("Updated '" + sheet.getName() + "':\n• Blank slots filled with '-': " + filled +
-           "\n• Absent students added: " + absentRows.length);
-}
-
-// =========================================================
-// POST-EVENT ATTENDANCE SUMMARY EMAILS (manual, from the menu)
-// =========================================================
-
-var COL_SUMMARY_SENT = 11;   // column K on event sheets: marks who already got their summary
-
-/** Adds the "Summary Sent" header (column K) to an event sheet if it isn't there yet. */
-function ensureSummarySentHeader(sheet) {
-  var header = sheet.getRange(2, COL_SUMMARY_SENT);
-  if (String(header.getValue()).trim() !== "") return;
-
-  sheet.getRange(1, COL_SUMMARY_SENT).setBackground(MAROON_DARK);
-  header.setValue("Summary Sent")
-    .setBackground(MAROON_PALE).setFontColor(MAROON_DARK).setFontWeight("bold")
-    .setFontSize(10).setHorizontalAlignment("center").setVerticalAlignment("middle");
-  sheet.setColumnWidth(COL_SUMMARY_SENT, 150);
-}
-
-function hasRealTime(v) {
-  return v !== "" && v !== null && v !== undefined && String(v).trim() !== "-";
-}
-
-/** "13:05:22" -> "1:05 PM"; blank or "-" -> "No record". */
-function prettyTime(v, tz) {
-  if (!hasRealTime(v)) return "No record";
-  if (Object.prototype.toString.call(v) === "[object Date]") {
-    return Utilities.formatDate(v, tz, "h:mm a");
-  }
-  var m = String(v).trim().match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
-  if (!m) return String(v).trim();
-  var h = parseInt(m[1], 10);
-  var suffix = h >= 12 ? "PM" : "AM";
-  h = h % 12;
-  if (h === 0) h = 12;
-  return h + ":" + m[2] + " " + suffix;
-}
-
-/**
- * Menu action: run it from an EVENT sheet after the event. Emails each student
- * who has at least one real time recorded a summary of the event and their
- * AM/PM time in and out. Students with no attendance are skipped. Rows that
- * were already emailed are skipped, so it is safe to run again (for example
- * after the daily email limit is reached, or after late corrections).
- */
-function emailEventSummary() {
-  var ss = getSS();
-  var sheet = ss.getActiveSheet();
-  var ui = SpreadsheetApp.getUi();
-  var sheetName = sheet.getName();
-
-  if (sheetName.indexOf(EVENT_PREFIX) !== 0) {
-    ui.alert("Open the Event sheet first (tab name starts with \"" + EVENT_PREFIX + "\"), then run this again.");
-    return;
-  }
-
-  ensureSummarySentHeader(sheet);
-  var eventName = sheetName.substring(EVENT_PREFIX.length).trim();
-  var tz = Session.getScriptTimeZone();
-  var data = sheet.getDataRange().getValues();
-
-  var students = {};
-  var order = [];
-  var noAttendance = 0, alreadySent = 0, noEmail = 0;
-
-  for (var i = EVENT_FIRST_ROW - 1; i < data.length; i++) {
-    var id = String(data[i][COL.ID - 1]).trim();
-    if (!id) continue;
-
-    var times = [data[i][COL.AM_IN - 1], data[i][COL.AM_OUT - 1],
-                 data[i][COL.PM_IN - 1], data[i][COL.PM_OUT - 1]];
-    var attended = times.some(hasRealTime);
-
-    if (!attended) { noAttendance++; continue; }
-    if (String(data[i][COL_SUMMARY_SENT - 1]).trim()) { alreadySent++; continue; }
-
-    var email = String(data[i][COL.EMAIL - 1]).trim();
-    if (email.indexOf("@") === -1) { noEmail++; continue; }
-
-    if (!students[id]) {
-      students[id] = { id: id, name: data[i][COL.NAME - 1], email: email, rows: [] };
-      order.push(id);
+    function saveQueue(queue) {
+      localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
+      updateSyncBar();
     }
-    students[id].rows.push({
-      rowNum: i + 1,
-      date: toDateStr(data[i][COL.DATE - 1], tz),
-      times: times
+    function queueScan(record) {
+      const queue = getQueue();
+      queue.push(record);
+      saveQueue(queue);
+    }
+    function updateSyncBar() {
+      const count = getQueue().length;
+      if (count > 0) {
+        syncText.textContent = count + " scan" + (count === 1 ? "" : "s") + " waiting to sync";
+        syncBar.classList.add("visible");
+      } else {
+        syncBar.classList.remove("visible");
+      }
+    }
+
+    async function syncQueue() {
+      if (isSyncing) return;
+      if (getQueue().length === 0) return;
+      if (!officerPin) return; // can't sync until an officer signs in
+
+      isSyncing = true;
+      syncNowBtn.textContent = "Syncing…";
+      syncNowBtn.disabled = true;
+
+      // FIFO so the real scan order is preserved. Stop at the first failure and retry later.
+      while (getQueue().length > 0) {
+        const currentQueue = getQueue();
+        const result = await sendToServer(currentQueue[0]);
+        if (!result.ok) {
+          if (result.authFailed) {
+            forgetPin();
+            showPinScreen("Your PIN was not accepted. Enter it again to finish syncing.");
+          }
+          break;
+        }
+
+        // Any real server answer (recorded / already recorded / invalid ID / event not found)
+        // is final, so remove it from the queue.
+        currentQueue.shift();
+        saveQueue(currentQueue);
+      }
+
+      isSyncing = false;
+      syncNowBtn.textContent = "Sync Now";
+      syncNowBtn.disabled = false;
+    }
+    syncNowBtn.addEventListener("click", syncQueue);
+
+    // ---------- Backup / restore ----------
+    document.getElementById("backup-btn").addEventListener("click", () => {
+      const queue = getQueue();
+      if (queue.length === 0) return;
+      const blob = new Blob([JSON.stringify(queue, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "attendance-backup-" + new Date().toISOString().replace(/[:.]/g, "-") + ".json";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
     });
-  }
 
-  if (order.length === 0) {
-    ui.alert("Nobody to email for '" + eventName + "'.\n\n" +
-             "• Already emailed: " + alreadySent + "\n" +
-             "• No attendance recorded: " + noAttendance + "\n" +
-             "• Missing/invalid email: " + noEmail);
-    return;
-  }
+    const restoreFileInput = document.getElementById("restore-file-input");
+    document.getElementById("restore-btn").addEventListener("click", () => restoreFileInput.click());
 
-  var confirm = ui.alert(
-    "Email attendance summary for \"" + eventName + "\"?",
-    "Students to email: " + order.length + "\n" +
-    "Already emailed (skipped): " + alreadySent + "\n" +
-    "No attendance recorded (skipped): " + noAttendance + "\n" +
-    "Missing/invalid email (skipped): " + noEmail + "\n\n" +
-    "Each student will receive their AM/PM time in and out for this event. Continue?",
-    ui.ButtonSet.YES_NO
-  );
-  if (confirm !== ui.Button.YES) return;
+    restoreFileInput.addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
 
-  var startedAt = Date.now();
-  var stamp = Utilities.formatDate(new Date(), tz, "yyyy-MM-dd HH:mm");
-  var sent = 0, errors = [], stopReason = "";
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        try {
+          const restored = JSON.parse(event.target.result);
+          if (!Array.isArray(restored)) throw new Error("File does not contain a list of scans.");
 
-  for (var k = 0; k < order.length; k++) {
-    if (Date.now() - startedAt > 5 * 60 * 1000) { stopReason = "time"; break; }   // Apps Script stops runs at ~6 min
+          const valid = restored.every((item) =>
+            item && typeof item.id === "string" &&
+            (item.session === "AM" || item.session === "PM") &&
+            (item.action === "in" || item.action === "out") &&
+            typeof item.event === "string" && item.event.trim() !== "" &&
+            typeof item.clientTime === "string"
+          );
+          if (!valid) throw new Error("File doesn't match an attendance backup (each scan needs an event).");
 
-    var st = students[order[k]];
-    try {
-      sendSummaryEmail(st, eventName, tz);
-      st.rows.forEach(function (r) {
-        sheet.getRange(r.rowNum, COL_SUMMARY_SENT).setValue("Sent " + stamp);
+          const merged = getQueue().concat(restored);
+          merged.sort((a, b) => new Date(a.clientTime) - new Date(b.clientTime));
+          saveQueue(merged);
+          setStatus("📂 Restored " + restored.length + " scan(s) from backup", "idle");
+          syncQueue();
+        } catch (err) {
+          setStatus("⚠️ Could not restore file: " + err.message, "error");
+        }
+        restoreFileInput.value = "";
+      };
+      reader.readAsText(file);
+    });
+
+    window.addEventListener("beforeunload", (e) => {
+      if (getQueue().length > 0) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    });
+
+    function updateConnBadge() {
+      if (navigator.onLine) {
+        connBadge.textContent = "● Online";
+        connBadge.classList.remove("offline");
+        syncQueue();
+      } else {
+        connBadge.textContent = "○ Offline — scans will be saved and synced later";
+        connBadge.classList.add("offline");
+      }
+    }
+    window.addEventListener("online", () => { updateConnBadge(); loadEvents(); });
+    window.addEventListener("offline", updateConnBadge);
+
+    // Initial state
+    if (!officerPin) showPinScreen(); else updateOfficerBar();
+    renderEvents(readCachedEvents()); // show cached list instantly, then refresh
+    loadEvents();
+    updateConnBadge();
+    updateSyncBar();
+
+    setInterval(() => { if (navigator.onLine) syncQueue(); }, 20000);
+
+    // =======================================================
+    // QR CAMERA (armed / one-shot per button press)
+    // =======================================================
+    const scanBtn = document.getElementById("scan-btn");
+    const readerOverlay = document.getElementById("reader-overlay");
+    let html5QrCode = null;
+    let isArmed = false;
+    let cameraStarted = false;
+
+    function armScanner() {
+      isArmed = true;
+      readerOverlay.classList.add("hidden");
+      scanBtn.disabled = true;
+      scanBtn.textContent = "Scanning…";
+      setStatus("Point camera at QR code…", "idle");
+    }
+
+    function disarmScanner(overlayMessage) {
+      isArmed = false;
+      readerOverlay.textContent = overlayMessage || 'Tap "Scan QR Code" below to begin';
+      readerOverlay.classList.remove("hidden");
+      scanBtn.disabled = false;
+      scanBtn.textContent = "Scan QR Code";
+    }
+
+    function onScanSuccess(decodedText) {
+      if (!isArmed) return;
+      isArmed = false;
+      if (cameraStarted) html5QrCode.pause(true);
+
+      const payload = parseQrPayload(decodedText.trim());
+      submitScan(payload).finally(() => {
+        disarmScanner('Tap "Scan QR Code" for the next student');
       });
-      sent++;
-      Utilities.sleep(500);
-    } catch (err) {
-      errors.push(st.id + ": " + err.message);
-      if (/quota|too many|limit/i.test(err.message)) { stopReason = "quota"; break; }
     }
-  }
 
-  var remaining = order.length - sent - errors.length;
-  var msg = "Summary emails sent: " + sent;
-  if (errors.length) {
-    msg += "\nFailed: " + errors.length + "\n" + errors.slice(0, 5).join("\n");
-    if (errors.length > 5) msg += "\n...and " + (errors.length - 5) + " more.";
-  }
-  if (stopReason === "quota") {
-    msg += "\n\nStopped: the daily email limit was reached. Run this again tomorrow. Students already emailed will be skipped.";
-  } else if (stopReason === "time") {
-    msg += "\n\nStopped to stay within the time limit. " + remaining + " student(s) left. Run this again to continue.";
-  }
-  ui.alert(msg);
-}
+    function onScanFailure() { /* fires while no QR is in frame — ignore */ }
 
-/** "2026-10-27" -> "October 27, 2026" */
-function prettyDate(dateStr, tz) {
-  var m = String(dateStr).match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!m) return String(dateStr);
-  var d = new Date(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10), 12, 0, 0);
-  return Utilities.formatDate(d, tz, "MMMM d, yyyy");
-}
+    if (typeof Html5Qrcode === "undefined") {
+      setStatus("⚠️ Scanner library failed to load. Check your internet connection and reload the page.", "error");
+      scanBtn.disabled = true;
+    } else {
+      html5QrCode = new Html5Qrcode("reader");
 
-function sendSummaryEmail(st, eventName, tz) {
-  var labels = ["AM Time In", "AM Time Out", "PM Time In", "PM Time Out"];
+      scanBtn.addEventListener("click", () => {
+        if (!officerPin) {
+          showPinScreen("Enter your officer PIN to continue.");
+          return;
+        }
+        if (!selectedEvent) {
+          setStatus("⚠️ Select an event first.", "error");
+          eventSelect.focus();
+          return;
+        }
 
-  var dateList = st.rows.map(function (r) { return prettyDate(r.date, tz); });
-  var dateText = dateList.join(", ");
+        if (!cameraStarted) {
+          html5QrCode.start(
+            { facingMode: "environment" },
+            { fps: 10, qrbox: { width: 240, height: 240 } },
+            onScanSuccess,
+            onScanFailure
+          ).then(() => {
+            cameraStarted = true;
+            armScanner();
+          }).catch((err) => {
+            setStatus("⚠️ Camera error: " + err, "error");
+          });
+        } else {
+          html5QrCode.resume();
+          armScanner();
+        }
+      });
+    }
 
-  var html = "<p>Hi " + st.name + ",</p>" +
-             "<p>Thank you for attending <b>" + eventName + "</b> on <b>" + dateText + "</b>. " +
-             "Here are your recorded attendance times:</p>";
-  var plain = "Hi " + st.name + ",\n\nThank you for attending " + eventName + " on " + dateText +
-              ". Your recorded attendance times:\n";
+    // =======================================================
+    // NEW FEATURE: ADD NEW STUDENT (needs a connection; checked live against the roster)
+    // =======================================================
+    const addToggle = document.getElementById("add-toggle");
+    const addPanel = document.getElementById("add-panel");
+    const addSubmit = document.getElementById("add-submit");
+    const addResult = document.getElementById("add-result");
+    let isAdding = false;
 
-  st.rows.forEach(function (r) {
-    var shownDate = prettyDate(r.date, tz);
-    html += "<p style='margin-bottom:4px'><b>Date: " + shownDate + "</b></p>" +
-            "<table style='border-collapse:collapse;margin-bottom:12px'>";
-    plain += "\nDate: " + shownDate + "\n";
-    labels.forEach(function (label, idx) {
-      var shown = prettyTime(r.times[idx], tz);
-      html += "<tr><td style='padding:3px 16px 3px 0'>" + label + "</td><td><b>" + shown + "</b></td></tr>";
-      plain += "  " + label + ": " + shown + "\n";
+    addToggle.addEventListener("click", () => {
+      const open = addPanel.classList.toggle("visible");
+      addToggle.textContent = open ? "✖ Close new student form" : "➕ Add new student";
+      addResult.textContent = "";
+      addResult.className = "";
     });
-    html += "</table>";
-  });
 
-  html += "<p>If anything looks wrong, please contact an officer.</p>";
-  plain += "\nIf anything looks wrong, please contact an officer.";
+    function showAddResult(message, type) {
+      addResult.textContent = message;
+      addResult.className = type; // "ok" | "err"
+    }
 
-  GmailApp.sendEmail(st.email, "Your attendance for " + eventName + " (" + dateText + ")", plain, {
-    htmlBody: html,
-    name: "COE Attendance System"
-  });
-}
+    addSubmit.addEventListener("click", async () => {
+      if (isAdding) return;
 
-// =========================================================
-// QR CODE EMAILS  (QR content: StudentNumber|Name|Program)
-// =========================================================
+      if (!officerPin) {
+        showPinScreen("Enter your officer PIN to continue.");
+        return;
+      }
 
-function ensureSentColumn(sheet) {
-  var cell = sheet.getRange(1, 5);
-  if (!cell.getValue()) {
-    cell.setValue("QR Sent");
-    sheet.getRange(1, 1, 1, 4).copyFormatToRange(sheet, 5, 5, 1, 1);
-  }
-}
+      const name = document.getElementById("add-name").value.trim().replace(/\s+/g, " ");
+      const studentId = document.getElementById("add-id").value.trim();
+      const email = document.getElementById("add-email").value.trim();
+      const program = document.getElementById("add-program").value;
+      const block = document.getElementById("add-block").value.trim();
+      const sendQr = document.getElementById("add-sendqr").checked;
 
-function sendQRCodesToAllStudents() {
-  var ss = getSS();
-  var ui = SpreadsheetApp.getUi();
-  var sent = 0, skipped = 0, already = 0, errors = [];
+      if (!name || !studentId || !email || !program) {
+        showAddResult("Please fill in the name, student number, email and program.", "err");
+        return;
+      }
+      if (/\|/.test(name + studentId + block)) {
+        showAddResult("The | character is not allowed.", "err");
+        return;
+      }
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+        showAddResult("That email address doesn't look valid.", "err");
+        return;
+      }
+      if (!navigator.onLine) {
+        showAddResult("You're offline. Adding a student needs a connection.", "err");
+        return;
+      }
 
-  STUDENT_SHEETS.forEach(function (sn) {
-    var sheet = ss.getSheetByName(sn);
-    if (!sheet) return;
-    ensureSentColumn(sheet);
-    var data = sheet.getDataRange().getValues();
-
-    for (var i = ROSTER_FIRST_ROW - 1; i < data.length; i++) {
-      var name = data[i][0], id = data[i][1], email = data[i][2], program = data[i][3];
-      var sentFlag = data[i][4];
-
-      if (!id || !email) { skipped++; continue; }
-      if (sentFlag) { already++; continue; }
+      isAdding = true;
+      addSubmit.disabled = true;
+      addSubmit.textContent = "Adding…";
+      showAddResult("", "");
 
       try {
-        sendQRCodeEmail(name, id, email, program);
-        sheet.getRange(i + 1, 5).setValue("Sent " +
-          Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm"));
-        sent++;
-        Utilities.sleep(1000);
+        const url = SCRIPT_URL
+          + "?key=" + encodeURIComponent(DEVICE_KEY)
+          + "&action=addstudent"
+          + "&name=" + encodeURIComponent(name)
+          + "&studentid=" + encodeURIComponent(studentId)
+          + "&email=" + encodeURIComponent(email)
+          + "&program=" + encodeURIComponent(program)
+          + "&block=" + encodeURIComponent(block)
+          + "&sendqr=" + (sendQr ? "1" : "0")
+          + "&pin=" + encodeURIComponent(officerPin);
+
+        const response = await fetch(url, { method: "GET" });
+        const reply = (await response.text()).trim();
+
+        if (/^not authorized/i.test(reply)) {
+          forgetPin();
+          showPinScreen("Your PIN was not accepted. Enter it again, then re-submit the form.");
+        } else if (/^too many failed/i.test(reply)) {
+          showAddResult("🔒 " + reply, "err");
+        } else if (/server busy/i.test(reply)) {
+          showAddResult("The server is busy. Please try again in a moment.", "err");
+        } else if (reply.charAt(0) === "<") {
+          showAddResult("Unexpected response from the server. Check the deployment access is set to \"Anyone\".", "err");
+        } else if (/^student added/i.test(reply)) {
+          const hasWarning = /failed/i.test(reply);
+          showAddResult((hasWarning ? "⚠️ " : "✅ ") + reply, hasWarning ? "err" : "ok");
+          setStatus((hasWarning ? "⚠️ " : "✅ ") + reply, hasWarning ? "error" : "success");
+          if (navigator.vibrate) navigator.vibrate(120);
+          // Clear the form for the next student (keep the program, it's usually the same)
+          document.getElementById("add-name").value = "";
+          document.getElementById("add-id").value = "";
+          document.getElementById("add-email").value = "";
+          document.getElementById("add-block").value = "";
+        } else {
+          showAddResult("⚠️ " + reply, "err");
+        }
       } catch (err) {
-        errors.push(sn + "!" + (i + 1) + " (" + id + "): " + err.message);
+        showAddResult("Couldn't reach the server. Check your connection and try again.", "err");
       }
-    }
-  });
 
-  var msg = "Sent: " + sent + "\nAlready sent (skipped): " + already +
-            "\nMissing ID/email (skipped): " + skipped;
-  if (errors.length) {
-    msg += "\n\nErrors:\n" + errors.slice(0, 10).join("\n");
-    if (errors.length > 10) msg += "\n...and " + (errors.length - 10) + " more.";
-  }
-  ui.alert(msg);
-}
+      isAdding = false;
+      addSubmit.disabled = false;
+      addSubmit.textContent = "Add Student";
+    });
 
-function sendQRCodeToSelectedRow() {
-  var ss = getSS();
-  var sheet = ss.getActiveSheet();
-  var ui = SpreadsheetApp.getUi();
+    // ---------- Manual entry fallback ----------
+    const manualEntry = document.getElementById("manual-entry");
+    const manualId = document.getElementById("manual-id");
+    const manualSubmit = document.getElementById("manual-submit");
 
-  if (STUDENT_SHEETS.indexOf(sheet.getName()) === -1) {
-    ui.alert("Select a student row on one of: " + STUDENT_SHEETS.join(", "));
-    return;
-  }
-  var row = sheet.getActiveCell().getRow();
-  if (row < ROSTER_FIRST_ROW) { ui.alert("Select a student row, not the header."); return; }
-
-  var name = sheet.getRange(row, 1).getValue();
-  var id = sheet.getRange(row, 2).getValue();
-  var email = sheet.getRange(row, 3).getValue();
-  var program = sheet.getRange(row, 4).getValue();
-
-  if (!id || !email) { ui.alert("Selected row is missing a Student Number or Email."); return; }
-
-  try {
-    sendQRCodeEmail(name, id, email, program);
-    ensureSentColumn(sheet);
-    sheet.getRange(row, 5).setValue("Sent " +
-      Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm"));
-    ui.alert("QR code sent to " + email);
-  } catch (err) {
-    ui.alert("Failed to send: " + err.message);
-  }
-}
-
-/**
- * Builds the QR image. With a logo configured, it is generated by QuickChart
- * (which can place the logo in the center, with high error correction so the
- * code still scans). If that fails for any reason, it falls back to a plain
- * colored QR so emails always go out.
- */
-function buildQrBlob(payload, studentId) {
-  var fileName = "qr_" + studentId + ".png";
-
-  if (LOGO_URL && LOGO_IN_QR_CENTER) {
-    try {
-      var url = "https://quickchart.io/qr?size=400&margin=2&ecLevel=H&format=png" +
-                "&dark=" + QR_COLOR + "&light=" + QR_BG +
-                "&centerImageUrl=" + encodeURIComponent(LOGO_URL) +
-                "&centerImageSizeRatio=0.25" +
-                "&text=" + encodeURIComponent(payload);
-      var resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
-      if (resp.getResponseCode() === 200) {
-        var blob = resp.getBlob();
-        if (String(blob.getContentType()).indexOf("image") === 0) return blob.setName(fileName);
+    document.getElementById("manual-toggle").addEventListener("click", () => {
+      manualEntry.classList.toggle("visible");
+    });
+    manualSubmit.addEventListener("click", () => {
+      const id = manualId.value.trim();
+      if (id) {
+        submitScan(id);
+        manualId.value = "";
       }
-    } catch (err) {
-      Logger.log("QR with logo failed, using plain QR: " + err.message);
-    }
-  }
+    });
+    manualId.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") manualSubmit.click();
+    });
+  </script>
 
-  var plainUrl = "https://api.qrserver.com/v1/create-qr-code/?size=300x300" +
-                 "&color=" + QR_COLOR + "&bgcolor=" + QR_BG +
-                 "&data=" + encodeURIComponent(payload);
-  return UrlFetchApp.fetch(plainUrl).getBlob().setName(fileName);
-}
-
-/** Fetches the logo for the email header. Returns null if it is off or can't be loaded. */
-function getLogoBlob() {
-  if (!LOGO_URL || !LOGO_IN_EMAIL_HEADER) return null;
-  try {
-    var resp = UrlFetchApp.fetch(LOGO_URL, { muteHttpExceptions: true });
-    if (resp.getResponseCode() !== 200) return null;
-    var blob = resp.getBlob();
-    if (String(blob.getContentType()).indexOf("image") !== 0) return null;
-    return blob.setName("logo.png");
-  } catch (err) {
-    Logger.log("Logo fetch failed: " + err.message);
-    return null;
-  }
-}
-
-function sendQRCodeEmail(name, studentId, email, program) {
-  var payload = studentId + "|" + name + "|" + (program || "");
-  var qrBlob = buildQrBlob(payload, studentId);
-  var logoBlob = getLogoBlob();
-
-  var html =
-    "<div style='font-family:Arial,sans-serif;max-width:480px'>" +
-    (logoBlob ? "<p style='text-align:center'><img src='cid:logoImage' alt='Logo' style='height:80px'></p>" : "") +
-    "<h3 style='color:#" + QR_COLOR + ";text-align:center;margin-bottom:4px'>COE Attendance QR Code</h3>" +
-    "<p>Hi " + name + ",</p>" +
-    "<p>Here is your QR code for attendance scanning. Keep it on your phone or print it out.</p>" +
-    "<p style='text-align:center'><img src='cid:qrImage' alt='Your QR code'></p>" +
-    "<p><b>Student Number:</b> " + studentId + "</p>" +
-    "<p><b>Program:</b> " + (program || "N/A") + "</p>" +
-    "<p>Please do not share this QR code. It is tied to your attendance record.</p>" +
-    "</div>";
-
-  var inline = { qrImage: qrBlob };
-  if (logoBlob) inline.logoImage = logoBlob;
-
-  GmailApp.sendEmail(email, "Your Attendance QR Code", "Your QR code is attached.", {
-    htmlBody: html,
-    inlineImages: inline,
-    attachments: [qrBlob],
-    name: "COE Attendance System"
-  });
-}
-
-/** Menu action: sends a sample QR email to yourself so you can check colors and logo before emailing students. */
-function sendTestQRToMe() {
-  var ui = SpreadsheetApp.getUi();
-  var me = Session.getActiveUser().getEmail();
-  if (!me) { ui.alert("Couldn't detect your email address."); return; }
-
-  try {
-    sendQRCodeEmail("Test Student", "0000-0-0000", me, "BSPE-1");
-    ui.alert("A sample QR email was sent to " + me + ".\n\nScan it with the scanner page to confirm it reads correctly before sending to students.");
-  } catch (err) {
-    ui.alert("Failed to send test: " + err.message);
-  }
-}
+</body>
+</html>
